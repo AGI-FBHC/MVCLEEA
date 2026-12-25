@@ -137,6 +137,8 @@ python src/train.py \
   --epochs 100 \
   --batch_size 128 \
   --lr 0.0005 \
+  --gate_lr_scale 0.1 \
+  --gate_warmup_epochs 5 \
   --alpha 0.1 \
   --seed 42 \
   --gpu 0 \
@@ -149,7 +151,17 @@ The script evaluates the trained model at EC levels L1-L4 and saves:
 - Model weights: `models/mvcleea_train_seed42.pth`
 - Metrics and run settings: `results/mvcleea_train_seed42.json`
 
-The training loop selects weights using the lowest training loss. It does not create a validation partition or tune hyperparameters automatically. To follow the paper protocol, prepare the training/validation separation first, select settings using validation data, and keep the external test sets for final evaluation.
+The main configuration uses five warmup epochs with fixed uniform fusion
+weights (0.25 per view), then trains the gating network at `0.1x` the backbone
+learning rate (`--gate_lr_scale 0.1`, giving `5e-5` for the gate when `--lr` is
+`5e-4`). The fused representation is `LayerNorm(sum_v beta_v z_v)`, without an
+ESM passthrough residual.
+
+The training loop selects weights using the lowest training loss from the
+dynamic post-warmup epochs. It does not create a validation partition or tune
+hyperparameters automatically. To follow the paper protocol, prepare the
+training/validation separation first, select settings using validation data,
+and keep the external test sets for final evaluation.
 
 ### Evaluate saved weights
 

@@ -135,6 +135,7 @@ class DynamicFeatureFusion(nn.Module):
     def __init__(self, feature_dim=256, num_views=4):
         super().__init__()
         self.num_views = num_views
+        self.warmup = False
         self.gate = nn.Sequential(
             nn.Linear(feature_dim * num_views, feature_dim),
             nn.GELU(),
@@ -144,10 +145,14 @@ class DynamicFeatureFusion(nn.Module):
         self.norm = nn.LayerNorm(feature_dim)
 
     def forward(self, *views):
-        weights = torch.softmax(self.gate(torch.cat(views, dim=1)), dim=1)
+        logits = self.gate(torch.cat(views, dim=1))
+        if self.warmup:
+            weights = torch.full_like(logits, 1.0 / self.num_views)
+        else:
+            weights = torch.softmax(logits, dim=1)
         stacked = torch.stack(views, dim=1)
         fused = (stacked * weights.unsqueeze(-1)).sum(dim=1)
-        return self.norm(fused + views[0]), weights
+        return self.norm(fused), weights
 
 
 class MVCLEEA_ESM2_PSSM_OneHotV2(nn.Module):
@@ -229,7 +234,7 @@ class MVCLEEA_ESM2_PSSM_OneHotV2(nn.Module):
             Z_S, attn_weights = self.cross_attention(Z_E, Z_P, Z_O)
         if self.ablation in ('no_dynamic_fusion', 'struct_basic', 'struct_mask', 'struct_align', 'struct_attn'):
             views = torch.stack([Z_E, Z_P, Z_O, Z_S], dim=1)
-            Z_F = self.uniform_norm(views.mean(dim=1) + Z_E)
+            Z_F = self.uniform_norm(views.mean(dim=1))
             fusion_weights = torch.full(
                 (esm.size(0), 4), 0.25, device=esm.device
             )
@@ -357,7 +362,7 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
           epochs=100, lr=0.0005, batch_size=128, temperature=0.07,
           alpha=0.1, device='cpu', save_path='models/mvcleea_v2.pth',
           ablation='full', seed=42, log_interval=1, start_epoch=0,
-          init_state_dict=None):
+          init_state_dict=None, gate_warmup_epochs=5, gate_lr_scale=0.1):
     """Train ESM-2 + PSSM + OneHot model."""
 
     print('Loading data...', flush=True)
@@ -393,7 +398,22 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
     if init_state_dict is not None:
         model.load_state_dict(init_state_dict)
         print(f'Resuming from epoch {start_epoch} with a partial checkpoint', flush=True)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    gate_params = [
+        param for name, param in model.named_parameters()
+        if name.startswith('fusion.gate.')
+    ]
+    gate_param_ids = {id(param) for param in gate_params}
+    backbone_params = [
+        param for param in model.parameters()
+        if id(param) not in gate_param_ids
+    ]
+    optimizer = torch.optim.AdamW(
+        [
+            {'params': backbone_params, 'lr': lr},
+            {'params': gate_params, 'lr': lr * gate_lr_scale},
+        ],
+        weight_decay=1e-4,
+    )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
     for _ in range(start_epoch):
         scheduler.step()
@@ -420,13 +440,22 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
 
     print(
         f'Training for {epochs} epochs '
-        f'(ablation={ablation}, seed={seed}, alpha={effective_alpha})...',
+        f'(ablation={ablation}, seed={seed}, alpha={effective_alpha}, '
+        f'gate_warmup_epochs={gate_warmup_epochs}, '
+        f'gate_lr_scale={gate_lr_scale})...',
         flush=True,
     )
     best_loss = float('inf')
+    uses_dynamic_fusion = ablation not in (
+        'no_dynamic_fusion', 'struct_basic', 'struct_mask',
+        'struct_align', 'struct_attn', 'pssm_only', 'esm_only',
+        'onehot_only',
+    )
 
     for epoch in range(start_epoch, epochs):
         model.train()
+        warmup_active = uses_dynamic_fusion and epoch < gate_warmup_epochs
+        model.fusion.warmup = warmup_active
         total_loss = 0
         total_supcon = 0
         total_crossview = 0
@@ -478,12 +507,15 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
             print(f'Epoch {epoch+1}/{epochs}, Loss: {avg_loss:.4f} '
                   f'(SupCon: {avg_supcon:.4f}, '
                   f'CrossView: {avg_crossview:.4f}, '
-                  f'LR: {scheduler.get_last_lr()[0]:.8f})', flush=True)
+                  f'LR: {scheduler.get_last_lr()[0]:.8f}, '
+                  f'GateLR: {scheduler.get_last_lr()[-1]:.8f}, '
+                  f'Warmup: {warmup_active})', flush=True)
 
-        if avg_loss < best_loss:
+        if not warmup_active and avg_loss < best_loss:
             best_loss = avg_loss
             torch.save(model.state_dict(), save_path)
 
+    model.fusion.warmup = False
     print(f'Training completed! Best loss: {best_loss:.4f}', flush=True)
     model.load_state_dict(
         torch.load(save_path, map_location=device, weights_only=True)
@@ -572,6 +604,8 @@ def main():
     parser.add_argument('--batch_size', type=int, default=128)
     parser.add_argument('--gpu', type=int, default=2)
     parser.add_argument('--alpha', type=float, default=0.1)
+    parser.add_argument('--gate_warmup_epochs', type=int, default=5)
+    parser.add_argument('--gate_lr_scale', type=float, default=0.1)
     parser.add_argument('--project_root', type=Path, default=PROJECT_ROOT)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--log_interval', type=int, default=1)
@@ -639,6 +673,8 @@ def main():
             ablation=args.ablation, seed=args.seed,
             log_interval=args.log_interval,
             start_epoch=args.resume_epoch, init_state_dict=resume_state,
+            gate_warmup_epochs=args.gate_warmup_epochs,
+            gate_lr_scale=args.gate_lr_scale,
         )
     elif args.retrain or not os.path.exists(model_path):
         model = train(
@@ -648,6 +684,8 @@ def main():
             device=device, save_path=model_path,
             ablation=args.ablation, seed=args.seed,
             log_interval=args.log_interval,
+            gate_warmup_epochs=args.gate_warmup_epochs,
+            gate_lr_scale=args.gate_lr_scale,
         )
     else:
         print(f'Loading model from {model_path}', flush=True)
@@ -681,6 +719,9 @@ def main():
         'epochs': args.epochs,
         'batch_size': args.batch_size,
         'learning_rate': args.lr,
+        'gate_lr': args.lr * args.gate_lr_scale,
+        'gate_warmup_epochs': args.gate_warmup_epochs,
+        'gate_lr_scale': args.gate_lr_scale,
         'temperature': 0.07,
         'alpha': 0.0 if args.ablation in ('no_alignment', 'esm_only', 'onehot_only', 'esm_onehot',
                                       'struct_basic', 'struct_mask') else args.alpha,

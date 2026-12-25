@@ -10,12 +10,17 @@ MVCLEEA v2 combines three complementary protein representations.
    attention pooling and max pooling.
 4. A global-token cross-attention module aggregates the three views.
 5. A per-protein gate weights ESM-2, PSSM, OneHot and cross-attention
-   features, followed by an ESM residual connection.
+   features, and the weighted sum is layer-normalized without an ESM
+   passthrough residual.
 6. Multi-label hierarchical supervised contrastive learning treats proteins
    sharing any EC prefix as positives. L1-L4 weights are 0.1, 0.2, 0.3 and
    0.4.
 7. PSSM and OneHot views are weakly aligned to a detached ESM-2 teacher.
 8. The final 128-dimensional embeddings are classified by cosine KNN.
+9. The main configuration starts with five epochs of uniform fusion weights
+   (0.25 per view) and then optimizes the gating network at 0.1x the backbone
+   learning rate (5e-5 for the gate and 5e-4 for the backbone under the
+   default schedule).
 
 The training objective is:
 

@@ -1,10 +1,10 @@
 # MVCLEEA
 
-### Multi-View Contrastive Learning for Enzyme Function Prediction
+### Multi-View Hierarchical Contrastive Representation Learning for Enzyme Function Prediction
 
-MVCLEEA combines **ESM-2 semantic features**, **PSSM evolutionary profiles**, and **one-hot residue identities** to predict Enzyme Commission (EC) numbers from protein sequences. Global-token cross-view attention and adaptive fusion integrate the three views. Hierarchical multilabel contrastive learning shapes a functional embedding space, and cosine KNN voting assigns complete EC annotations.
+MVCLEEA combines **ESM-2 semantic features**, **PSSM evolutionary profiles**, and **one-hot residue identities** to predict Enzyme Commission (EC) numbers from protein sequences. Global-token cross-view attention and adaptive gated fusion integrate the three views. Hierarchical multilabel contrastive learning shapes a functional embedding space, and cosine KNN voting assigns complete EC annotations.
 
-This repository includes the method implementation, feature-extraction code, and three external evaluation datasets from the paper.
+This repository includes the current method implementation, feature-extraction code, and three external evaluation datasets from the manuscript.
 
 [Framework](#framework) | [Experiments](#experiments) | [Installation](#installation) | [Datasets](#datasets) | [Usage](#usage)
 
@@ -17,7 +17,7 @@ This repository includes the method implementation, feature-extraction code, and
 *Figure 1. MVCLEEA architecture, extracted from the paper.*
 
 - **MVFEM** encodes semantic, evolutionary, and residue views into 256-dimensional representations.
-- **MVCRL** learns a consensus through cross-view attention, combines it with the individual views, and produces a 128-dimensional embedding using hierarchical multilabel supervision and ESM-guided alignment.
+- **MVCRL** learns a consensus through cross-view attention, combines it with the individual views, and produces a 128-dimensional embedding using hierarchical multilabel supervision and ESM-guided alignment. The main configuration uses five epochs of uniform-fusion warmup and a `0.1x` learning rate for the fusion gate; the weighted sum is layer-normalized without an ESM passthrough residual.
 - **KNN-HPM** retrieves functional neighbors and predicts complete EC labels through similarity-weighted voting. Coarser EC predictions follow their label prefixes.
 
 See the [method outline](docs/METHOD.md) for the learning objective.
@@ -32,7 +32,7 @@ See the [method outline](docs/METHOD.md) for the learning objective.
 
 *Figure 2. Precision, Recall, and F1 across EC levels L1-L4 for MVCLEEA and nine baselines.*
 
-The paper reports Level 4 F1 scores of **0.672**, **0.559**, and **0.743** on New-392, Price-149, and New-815. Metrics use category-frequency-weighted averaging.
+The V11 manuscript reports Level 4 F1 scores of **0.652**, **0.568**, and **0.747** on New-392, Price-149, and New-815. Metrics use category-frequency-weighted averaging.
 
 ### Feature ablation
 
@@ -56,7 +56,7 @@ The paper reports Level 4 F1 scores of **0.672**, **0.559**, and **0.743** on Ne
   <a href="docs/assets/mvcleea_parameters.svg"><img src="docs/assets/mvcleea_parameters.svg" alt="Validation analysis of alignment weight, neighbor count, and voting threshold" width="100%"></a>
 </p>
 
-*Figure 5. Validation-set analysis of alignment weight, neighbor count, and voting threshold. The selected settings are `alpha = 0.1`, `K = 10`, and `threshold = 0.3`.*
+*Figure 7. Hyperparameter sensitivity analysis on New-392 around the validation-selected defaults `alpha = 0.1`, `K = 10`, and `threshold = 0.3`.*
 
 All figures above are original images extracted from the manuscript. Click a figure to view it at full size.
 
@@ -109,6 +109,7 @@ mkdir -p data/splits
 cp data/datasets/*.csv data/splits/
 python src/train.py --train_data train --test_data new \
   --epochs 100 --batch_size 128 --gpu 0 --seed 42 \
+  --gate_warmup_epochs 5 --gate_lr_scale 0.1 \
   --experiment_name mvcleea_seed42 --retrain
 ```
 
@@ -127,8 +128,8 @@ See the [usage guide](docs/USAGE.md) for workspace layout, paper-protocol notes,
 
 ## Paper
 
-**Multi-View Contrastive Learning for Enzyme Function Prediction**
+**Multi-View Hierarchical Contrastive Representation Learning for Enzyme Function Prediction**
 
-Jie Ge, Haijun Shi, Zhihao Liu, Guanjin Wang, Zhaohong Deng, and Hailong Yang.
+Jie Ge, Zhihao Liu, Haijun Shi, Guanjin Wang, Zhaohong Deng, Dongxing Gu, Wanmeng Mu, Hailong Yang, and Wenli Zhang.
 
 We use ESM-2 for semantic features and acknowledge [CLEAN](https://github.com/tttianhao/CLEAN) and [MAPred](https://github.com/Rongdingyi/MAPred) for the benchmark data.
