@@ -9,11 +9,11 @@ import os
 import csv
 import argparse
 import json
+import math
 import random
 from pathlib import Path
-from collections import Counter
 from sklearn.metrics import f1_score, precision_score, recall_score, roc_auc_score
-from sklearn.preprocessing import MultiLabelBinarizer, normalize
+from sklearn.preprocessing import MultiLabelBinarizer
 import pickle
 
 from components import (
@@ -22,6 +22,7 @@ from components import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+HIERARCHICAL_SUPPORT_FLOOR = 1e-8
 
 
 # ============================================================
@@ -123,6 +124,15 @@ def teacher_alignment_loss(teacher, students):
         (1.0 - (F.normalize(student, dim=1) * target).sum(dim=1)).mean()
         for student in students
     ]).mean()
+
+
+def effective_alignment_alpha(ablation, alpha):
+    """Return the alignment-loss weight used by an ablation configuration."""
+    no_alignment = {
+        'no_alignment', 'pssm_only', 'pssm_onehot',
+        'esm_only', 'onehot_only', 'struct_basic', 'struct_mask',
+    }
+    return 0.0 if ablation in no_alignment else alpha
 
 
 # ============================================================
@@ -432,11 +442,7 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
         temperature=temperature,
         level_weights=level_weights,
     )
-    effective_alpha = 0.0 if ablation in (
-        'no_alignment', 'pssm_only', 'pssm_onehot',
-        'esm_only', 'onehot_only', 'esm_onehot',
-        'struct_basic', 'struct_mask',
-    ) else alpha
+    effective_alpha = effective_alignment_alpha(ablation, alpha)
 
     print(
         f'Training for {epochs} epochs '
@@ -478,8 +484,12 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
             embedding, Z_E, Z_P, Z_O, Z_S, _, _ = model(esm_batch, pssm_batch, onehot_batch)
 
             loss_supcon = supcon_criterion(embedding, hier_label_batch)
-            if ablation in ('esm_only', 'onehot_only', 'esm_onehot',
-                           'pssm_only', 'pssm_onehot', 'struct_basic', 'struct_mask'):
+            if ablation == 'esm_onehot':
+                loss_crossview = teacher_alignment_loss(Z_E, (Z_O,))
+            elif ablation == 'pssm_esm2':
+                loss_crossview = teacher_alignment_loss(Z_E, (Z_P,))
+            elif ablation in ('esm_only', 'onehot_only', 'pssm_only',
+                              'pssm_onehot', 'struct_basic', 'struct_mask'):
                 loss_crossview = torch.tensor(0.0, device=device)
             else:
                 loss_crossview = teacher_alignment_loss(Z_E, (Z_P, Z_O))
@@ -527,10 +537,116 @@ def train(train_ids, id_ec, ec_id, data_dir, split_name,
 # Evaluation
 # ============================================================
 
+def positive_neighborhood(indices, similarities, train_labels):
+    """Keep neighbors with positive similarity and known EC annotations."""
+    neighborhood = []
+    for index, score in zip(indices, similarities):
+        index = int(index)
+        score = float(score)
+        if score > 0.0 and train_labels[index]:
+            neighborhood.append((index, score))
+    return neighborhood
+
+
+def build_prefix_lookup(train_labels):
+    """Precompute deduplicated EC prefixes for every training reference."""
+    lookup = []
+    for labels in train_labels:
+        unique_labels = list(dict.fromkeys(labels))
+        lookup.append([
+            {get_ec_level(label, level) for label in unique_labels}
+            for level in range(1, 5)
+        ])
+    return lookup
+
+
+def best_vote(votes):
+    """Return the single complete label with the highest raw vote."""
+    best_label = None
+    best_score = None
+    for label, score in votes.items():
+        if best_score is None or score > best_score:
+            best_label = label
+            best_score = score
+    return () if best_label is None else (best_label,)
+
+
+def hierarchical_prefix_votes(neighborhood, train_labels, train_prefixes):
+    """Accumulate similarity-weighted votes for complete labels and prefixes."""
+    denominator = sum(score for _, score in neighborhood)
+    candidates = {}
+    prefix_votes = [{} for _ in range(4)]
+    for index, score in neighborhood:
+        unique_labels = list(dict.fromkeys(train_labels[index]))
+        for label in unique_labels:
+            candidates[label] = None
+        for level in range(4):
+            for prefix in train_prefixes[index][level]:
+                mapping = prefix_votes[level]
+                mapping[prefix] = mapping.get(prefix, 0.0) + score
+    return candidates, prefix_votes, denominator
+
+
+def hierarchical_path_scores(candidates, l4_votes, prefix_votes, denominator,
+                             lambda_weight, prefix_weights):
+    """Compute Eq. (23) path scores with floored hierarchical support."""
+    scores = {}
+    for label in candidates:
+        p4 = max(l4_votes[label] / denominator, HIERARCHICAL_SUPPORT_FLOOR)
+        correction = 0.0
+        for level in range(1, 4):
+            prefix = get_ec_level(label, level)
+            support = prefix_votes[level - 1].get(prefix, 0.0) / denominator
+            correction += prefix_weights[level - 1] * math.log(
+                max(support, HIERARCHICAL_SUPPORT_FLOOR)
+            )
+        scores[label] = math.log(p4) + lambda_weight * correction
+    return scores
+
+
+def predict_knn_hpm(indices, similarities, train_labels, train_prefixes,
+                    tau=0.3, lambda_weight=0.1, relative_threshold=0.1,
+                    prefix_weights=(0.1, 0.2, 0.3)):
+    """Run positive filtering, L1-L4 prefix voting, and dual-gate selection."""
+    if len(prefix_weights) != 3:
+        raise ValueError('prefix_weights must contain weights for L1, L2 and L3')
+    neighborhood = positive_neighborhood(indices, similarities, train_labels)
+    if not neighborhood:
+        return ()
+
+    candidates, prefix_votes, denominator = hierarchical_prefix_votes(
+        neighborhood, train_labels, train_prefixes
+    )
+    l4_votes = prefix_votes[3]
+    active = [
+        label for label in candidates
+        if l4_votes.get(label, 0.0) >= tau
+    ]
+    if not active:
+        return best_vote({
+            label: l4_votes.get(label, 0.0) for label in candidates
+        })
+
+    scores = hierarchical_path_scores(
+        active, l4_votes, prefix_votes, denominator,
+        lambda_weight, prefix_weights,
+    )
+    maximum = max(scores.values())
+    return tuple(
+        label for label in active
+        if math.exp(scores[label] - maximum) >= relative_threshold
+    )
+
+
 def evaluate_model(model, train_ids, test_ids, id_ec, test_id_ec, ec_id,
-                   data_dir, train_split, test_split, device='cpu'):
-    """Evaluate model with KNN."""
-    print('Evaluating...', flush=True)
+                   data_dir, train_split, test_split, device='cpu',
+                   knn_k=10, tau=0.3, lambda_weight=0.1,
+                   relative_threshold=0.1, prefix_weights=(0.1, 0.2, 0.3),
+                   query_batch_size=256):
+    """Evaluate model with the full KNN-HPM inference protocol."""
+    print('Evaluating with full KNN-HPM...', flush=True)
+    if knn_k <= 0 or knn_k > len(train_ids):
+        raise ValueError('knn_k must be between 1 and the reference-set size')
     train_data = load_data(train_ids, data_dir, train_split)
     test_data = load_data(test_ids, data_dir, test_split)
 
@@ -538,38 +654,45 @@ def evaluate_model(model, train_ids, test_ids, id_ec, test_id_ec, ec_id,
     with torch.no_grad():
         train_emb_list = []
         for i in range(0, len(train_ids), 256):
-            batch = [d[i:i+256].to(device) for d in train_data]
-            emb = model.get_fused_embedding(*batch)
-            train_emb_list.append(emb.cpu())
-        train_emb = torch.cat(train_emb_list)
+            batch = [d[i:i + 256].to(device) for d in train_data]
+            train_emb_list.append(model.get_fused_embedding(*batch))
+        train_emb = F.normalize(torch.cat(train_emb_list), dim=1)
 
         test_emb_list = []
         for i in range(0, len(test_ids), 256):
-            batch = [d[i:i+256].to(device) for d in test_data]
-            emb = model.get_fused_embedding(*batch)
-            test_emb_list.append(emb.cpu())
-        test_emb = torch.cat(test_emb_list)
+            batch = [d[i:i + 256].to(device) for d in test_data]
+            test_emb_list.append(model.get_fused_embedding(*batch))
+        test_emb = F.normalize(torch.cat(test_emb_list), dim=1)
 
-    def cosine_sim(a, b): return np.dot(normalize(a), normalize(b).T)
-    sim = cosine_sim(test_emb.numpy(), train_emb.numpy())
     train_labels = [id_ec[pid] for pid in train_ids]
-
+    train_prefixes = build_prefix_lookup(train_labels)
     predictions = {}
-    for i in range(len(test_ids)):
-        idx = np.argsort(sim[i])[-10:]
-        ec_votes = Counter()
-        for j in idx:
-            for ec in train_labels[j]: ec_votes[ec] += sim[i, j]
-        final_ecs = [ec for ec, score in ec_votes.items() if score >= 0.3]
-        if not final_ecs and ec_votes: final_ecs = [ec_votes.most_common(1)[0][0]]
-        predictions[i] = final_ecs
+    for start in range(0, len(test_ids), query_batch_size):
+        batch_emb = test_emb[start:start + query_batch_size]
+        sim = batch_emb @ train_emb.T
+        top_scores, top_indices = torch.topk(sim, k=knn_k, dim=1)
+        for offset, (indices, scores) in enumerate(zip(
+            top_indices.cpu().tolist(), top_scores.cpu().tolist()
+        )):
+            predictions[start + offset] = predict_knn_hpm(
+                indices, scores, train_labels, train_prefixes,
+                tau=tau, lambda_weight=lambda_weight,
+                relative_threshold=relative_threshold,
+                prefix_weights=prefix_weights,
+            )
 
     all_train_ecs = sorted(list(ec_id.keys()))
     results = {}
 
     for level in range(1, 5):
-        true_level = [[get_ec_level(e, level) for e in test_id_ec.get(pid, [])] for pid in test_ids]
-        pred_level = [[get_ec_level(e, level) for e in predictions.get(i, [])] for i in range(len(test_ids))]
+        true_level = [
+            sorted({get_ec_level(e, level) for e in test_id_ec.get(pid, [])})
+            for pid in test_ids
+        ]
+        pred_level = [
+            sorted({get_ec_level(e, level) for e in predictions.get(i, [])})
+            for i in range(len(test_ids))
+        ]
         all_level = sorted(list(set(ec for ecs in true_level for ec in ecs) |
                                 set(ec for ecs in pred_level for ec in ecs) |
                                 set(get_ec_level(ec, level) for ec in all_train_ecs)))
@@ -606,6 +729,12 @@ def main():
     parser.add_argument('--alpha', type=float, default=0.1)
     parser.add_argument('--gate_warmup_epochs', type=int, default=5)
     parser.add_argument('--gate_lr_scale', type=float, default=0.1)
+    parser.add_argument('--knn_k', type=int, default=10)
+    parser.add_argument('--knn_tau', type=float, default=0.3)
+    parser.add_argument('--lambda_weight', type=float, default=0.1)
+    parser.add_argument('--relative_threshold', type=float, default=0.1)
+    parser.add_argument('--prefix_weights', nargs=3, type=float, default=[0.1, 0.2, 0.3])
+    parser.add_argument('--query_batch_size', type=int, default=256)
     parser.add_argument('--project_root', type=Path, default=PROJECT_ROOT)
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--log_interval', type=int, default=1)
@@ -694,7 +823,12 @@ def main():
     # Evaluate
     results = evaluate_model(
         model, train_ids, test_ids, id_ec, test_id_ec, ec_id,
-        data_dir, args.train_data, args.test_data, device=device
+        data_dir, args.train_data, args.test_data, device=device,
+        knn_k=args.knn_k, tau=args.knn_tau,
+        lambda_weight=args.lambda_weight,
+        relative_threshold=args.relative_threshold,
+        prefix_weights=tuple(args.prefix_weights),
+        query_batch_size=args.query_batch_size,
     )
 
     print(f'\n{"="*60}', flush=True)
@@ -723,8 +857,14 @@ def main():
         'gate_warmup_epochs': args.gate_warmup_epochs,
         'gate_lr_scale': args.gate_lr_scale,
         'temperature': 0.07,
-        'alpha': 0.0 if args.ablation in ('no_alignment', 'esm_only', 'onehot_only', 'esm_onehot',
-                                      'struct_basic', 'struct_mask') else args.alpha,
+        'alpha': effective_alignment_alpha(args.ablation, args.alpha),
+        'knn_hpm': {
+            'k': args.knn_k,
+            'tau': args.knn_tau,
+            'lambda': args.lambda_weight,
+            'relative_threshold': args.relative_threshold,
+            'prefix_weights': args.prefix_weights,
+        },
         'seed': args.seed,
         'results': {f'L{level}': results[level] for level in range(1, 5)},
     }

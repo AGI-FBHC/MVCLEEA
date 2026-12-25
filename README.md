@@ -2,7 +2,7 @@
 
 ### Multi-View Hierarchical Contrastive Representation Learning for Enzyme Function Prediction
 
-MVCLEEA combines **ESM-2 semantic features**, **PSSM evolutionary profiles**, and **one-hot residue identities** to predict Enzyme Commission (EC) numbers from protein sequences. Global-token cross-view attention and adaptive gated fusion integrate the three views. Hierarchical multilabel contrastive learning shapes a functional embedding space, and cosine KNN voting assigns complete EC annotations.
+MVCLEEA combines **ESM-2 semantic features**, **PSSM evolutionary profiles**, and **one-hot residue identities** to predict Enzyme Commission (EC) numbers from protein sequences. Global-token cross-view attention and adaptive gated fusion integrate the three views. Hierarchical multilabel contrastive learning shapes a functional embedding space, and KNN-HPM assigns complete EC annotations.
 
 This repository includes the current method implementation, feature-extraction code, and three external evaluation datasets from the manuscript.
 
@@ -16,9 +16,11 @@ This repository includes the current method implementation, feature-extraction c
 
 *Figure 1. Hierarchical enzyme function prediction framework of MVCLEEA.*
 
-- **MVFEM** encodes semantic, evolutionary, and residue views into 256-dimensional representations.
-- **MVCRL** learns a consensus through cross-view attention, combines it with the individual views, and produces a 128-dimensional embedding using hierarchical multilabel supervision and ESM-guided alignment. The main configuration uses five epochs of uniform-fusion warmup and a `0.1x` learning rate for the fusion gate; the weighted sum is layer-normalized without an ESM passthrough residual.
-- **KNN-HPM** retrieves functional neighbors and predicts complete EC labels through similarity-weighted voting. Coarser EC predictions follow their label prefixes.
+- **MVFI** initializes the ESM-2 semantic, PSSM evolutionary, and one-hot residue views.
+- **VSFE** encodes the three views into 256-dimensional representations.
+- **GTCAM** uses a learnable global-token query to aggregate a consensus representation through multi-head cross-view attention.
+- **AGFM** computes per-protein softmax weights for the semantic, evolutionary, residue, and consensus representations, layer-normalizes their weighted sum, and projects it to a 128-dimensional embedding. The main configuration uses five epochs of uniform-fusion warmup and a `0.1x` learning rate for the fusion gate, with no ESM passthrough residual.
+- **KNN-HPM** retrieves the `K = 10` nearest reference proteins by cosine similarity, filters to positive-similarity neighbors with known EC annotations, performs L1-L4 hierarchical prefix voting, and applies dual-gate selection to output complete EC labels.
 
 See the [method outline](docs/METHOD.md) for the learning objective.
 

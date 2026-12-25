@@ -139,6 +139,11 @@ python src/train.py \
   --lr 0.0005 \
   --gate_lr_scale 0.1 \
   --gate_warmup_epochs 5 \
+  --knn_k 10 \
+  --knn_tau 0.3 \
+  --lambda_weight 0.1 \
+  --relative_threshold 0.1 \
+  --prefix_weights 0.1 0.2 0.3 \
   --alpha 0.1 \
   --seed 42 \
   --gpu 0 \
@@ -176,7 +181,18 @@ python src/train.py \
 
 This loads `models/mvcleea_train_seed42.pth` when the file exists. If the checkpoint is absent, the current entry point starts training automatically. Change `--test_data` to `price` or `new-815` to evaluate the other datasets. Each call writes to the same experiment-named JSON file; preserve it under a dataset-specific name before evaluating the next test set.
 
-KNN uses `K = 10` and a vote threshold of `0.3`, fixed inside `evaluate_model()`. `--seed` controls one training run; repeat training with distinct seeds and experiment names to collect repeated-run statistics.
+Evaluation uses the full KNN-HPM protocol. It retrieves `K = 10` cosine
+neighbors (`--knn_k`), keeps only neighbors with positive similarity and
+known EC annotations, and accumulates similarity-weighted votes for complete
+EC labels and their deduplicated L1-L4 prefixes. Gate 1 uses
+`V_4(e) >= tau` (`--knn_tau 0.3`). Gate 2 keeps candidates with relative path
+score at least `--relative_threshold 0.1`, where the path score uses
+`--lambda_weight 0.1` and `--prefix_weights 0.1 0.2 0.3`; support values are
+floored at `1e-8`. If Gate 1 has no candidate but the candidate set is
+nonempty, the highest raw complete-EC vote is returned.
+
+`--seed` controls one training run; repeat training with distinct seeds and
+experiment names to collect repeated-run statistics.
 
 ### Ablations
 
@@ -192,6 +208,11 @@ Use `--ablation` together with a distinct `--experiment_name` to select a varian
 | Stepwise structure | `struct_basic`, `struct_mask`, `struct_align`, `struct_attn` |
 
 For example, append `--ablation no_cross_attention` and set `--experiment_name no_cross_attention_seed42` in the training command. Keep the data, seed, and remaining settings consistent across variants.
+
+For feature-view ablations, `esm_onehot` aligns only the available OneHot
+convolutional view to ESM-2, and `pssm_esm2` aligns only PSSM to ESM-2; both
+retain `alpha = 0.1`. `esm_only`, `pssm_only`, `onehot_only`, and `pssm_onehot`
+disable view alignment because no valid teacher-student pair remains.
 
 ## Repository structure
 
