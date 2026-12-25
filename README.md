@@ -14,7 +14,7 @@ This repository includes the current method implementation, feature-extraction c
   <a href="docs/assets/mvcleea_framework.png"><img src="docs/assets/mvcleea_framework.png" alt="MVCLEEA framework" width="100%"></a>
 </p>
 
-*Figure 1. MVCLEEA architecture, extracted from the paper.*
+*Figure 1. Hierarchical enzyme function prediction framework of MVCLEEA.*
 
 - **MVFEM** encodes semantic, evolutionary, and residue views into 256-dimensional representations.
 - **MVCRL** learns a consensus through cross-view attention, combines it with the individual views, and produces a 128-dimensional embedding using hierarchical multilabel supervision and ESM-guided alignment. The main configuration uses five epochs of uniform-fusion warmup and a `0.1x` learning rate for the fusion gate; the weighted sum is layer-normalized without an ESM passthrough residual.
@@ -30,9 +30,9 @@ See the [method outline](docs/METHOD.md) for the learning objective.
   <a href="docs/assets/mvcleea_hierarchical.svg"><img src="docs/assets/mvcleea_hierarchical.svg" alt="Hierarchical prediction on New-392, Price-149, and New-815" width="100%"></a>
 </p>
 
-*Figure 2. Precision, Recall, and F1 across EC levels L1-L4 for MVCLEEA and nine baselines.*
+*Figure 2. Hierarchical prediction performance of MVCLEEA and nine baseline methods on New-392, Price-149, and New-815.*
 
-The V11 manuscript reports Level 4 F1 scores of **0.652**, **0.568**, and **0.747** on New-392, Price-149, and New-815. Metrics use category-frequency-weighted averaging.
+The manuscript reports Level 4 Precision / Recall / F1 scores of **0.647 / 0.759 / 0.652** on New-392, **0.590 / 0.605 / 0.568** on Price-149, and **0.739 / 0.792 / 0.747** on New-815. Metrics use category-frequency-weighted averaging.
 
 ### Feature ablation
 
@@ -40,7 +40,7 @@ The V11 manuscript reports Level 4 F1 scores of **0.652**, **0.568**, and **0.74
   <a href="docs/assets/mvcleea_feature_ablation.svg"><img src="docs/assets/mvcleea_feature_ablation.svg" alt="Single-view, two-view, and full MVCLEEA feature ablations" width="100%"></a>
 </p>
 
-*Figure 3. Seven feature configurations on the three test sets, comparing individual views, view pairs, and the complete three-view model.*
+*Figure 3. Feature ablation results on New-392, Price-149, and New-815 for seven view configurations: the three single views, their three pairwise combinations, and the complete three-view model.*
 
 ### Structural ablation
 
@@ -48,7 +48,7 @@ The V11 manuscript reports Level 4 F1 scores of **0.652**, **0.568**, and **0.74
   <a href="docs/assets/mvcleea_structural_ablation.svg"><img src="docs/assets/mvcleea_structural_ablation.svg" alt="Stepwise structural ablation of MVCLEEA" width="100%"></a>
 </p>
 
-*Figure 4. Stepwise additions of padding masks (M), ESM-guided alignment (A), cross-view attention (C), and adaptive fusion (F). Gains are relative to the preceding configuration.*
+*Figure 4. Stepwise model component ablation with padding mask (M), ESM-guided alignment (A), cross-view attention (C), and adaptive fusion (F). Bar-top labels report Level 4 F1 scores and incremental gains over the preceding configuration.*
 
 ### Parameter analysis
 
@@ -56,7 +56,7 @@ The V11 manuscript reports Level 4 F1 scores of **0.652**, **0.568**, and **0.74
   <a href="docs/assets/mvcleea_parameters.svg"><img src="docs/assets/mvcleea_parameters.svg" alt="Validation analysis of alignment weight, neighbor count, and voting threshold" width="100%"></a>
 </p>
 
-*Figure 7. Hyperparameter sensitivity analysis on New-392 around the validation-selected defaults `alpha = 0.1`, `K = 10`, and `threshold = 0.3`.*
+*Figure 7. Sensitivity analysis of the alignment-loss weight, number of neighbors, and vote threshold on New-392 around the validation-selected defaults `alpha = 0.1`, `K = 10`, and `threshold = 0.3`.*
 
 All figures above are original images extracted from the manuscript. Click a figure to view it at full size.
 

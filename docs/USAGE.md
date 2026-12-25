@@ -35,7 +35,7 @@ Entry    EC number    Sequence
 
 Multiple EC labels for a protein are separated by semicolons. Dataset provenance and SHA-256 checksums are listed in [data/README.md](../data/README.md).
 
-The repository includes the three external test sets. Prepare training and validation tables separately. The manuscript describes a source collection of 227,362 proteins covering 5,236 complete EC categories, with 5% held out for validation.
+The repository includes the three external test sets. Prepare training and validation tables separately. The manuscript starts from 227,362 proteins, removes 37 records overlapping the external test sets by protein ID or full-length sequence, and stratifies the remaining 227,325 proteins into 11,367 validation samples and 215,958 training samples.
 
 ### Prepare a local workspace
 
