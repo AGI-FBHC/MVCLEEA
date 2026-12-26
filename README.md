@@ -127,11 +127,3 @@ python src/train.py --train_data train --test_data new \
 Use an existing checkpoint; the entry point starts training if it is missing. Change `--test_data` to `price` or `new-815` for the other datasets, preserving the result JSON between evaluations.
 
 See the [usage guide](docs/USAGE.md) for workspace layout, paper-protocol notes, and ablation options. Training tables, generated features, checkpoints, and run outputs remain outside Git.
-
-## Paper
-
-**Multi-View Hierarchical Contrastive Representation Learning for Enzyme Function Prediction**
-
-Jie Ge, Zhihao Liu, Haijun Shi, Guanjin Wang, Zhaohong Deng, Dongxing Gu, Wanmeng Mu, Hailong Yang, and Wenli Zhang.
-
-We use ESM-2 for semantic features and acknowledge [CLEAN](https://github.com/tttianhao/CLEAN) and [MAPred](https://github.com/Rongdingyi/MAPred) for the benchmark data.
